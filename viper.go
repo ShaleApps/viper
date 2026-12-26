@@ -260,6 +260,9 @@ type Viper struct {
 	properties *properties.Properties
 
 	onConfigChange func(fsnotify.Event)
+
+	// mapLock guards the config maps against reads during a remote reload.
+	mapLock sync.RWMutex
 }
 
 // New returns an initialized Viper instance.
@@ -605,7 +608,9 @@ func (v *Viper) searchMap(source map[string]interface{}, path []string) interfac
 		return source
 	}
 
+	v.mapLock.RLock()
 	next, ok := source[path[0]]
+	v.mapLock.RUnlock()
 	if ok {
 		// Fast path
 		if len(path) == 1 {
@@ -710,7 +715,9 @@ func (v *Viper) searchMapWithPathPrefixes(
 	pathIndex int,
 	path []string,
 ) interface{} {
+	v.mapLock.RLock()
 	next, ok := sourceMap[prefixKey]
+	v.mapLock.RUnlock()
 	if !ok {
 		return nil
 	}
@@ -777,7 +784,10 @@ func (v *Viper) isPathShadowedInFlatMap(path []string, mi interface{}) string {
 	var parentKey string
 	for i := 1; i < len(path); i++ {
 		parentKey = strings.Join(path[0:i], v.keyDelim)
-		if _, ok := m[parentKey]; ok {
+		v.mapLock.RLock()
+		_, ok := m[parentKey]
+		v.mapLock.RUnlock()
+		if ok {
 			return parentKey
 		}
 	}
@@ -1365,9 +1375,13 @@ func (v *Viper) RegisterAlias(alias string, key string) {
 func (v *Viper) registerAlias(alias string, key string) {
 	alias = strings.ToLower(alias)
 	if alias != key && alias != v.realKey(key) {
+		v.mapLock.RLock()
 		_, exists := v.aliases[alias]
+		v.mapLock.RUnlock()
 
 		if !exists {
+			v.mapLock.Lock()
+
 			// if we alias something that exists in one of the maps to another
 			// name, we'll never be able to get that value using the original
 			// name, so move the config value to the new realkey.
@@ -1388,6 +1402,8 @@ func (v *Viper) registerAlias(alias string, key string) {
 				v.override[key] = val
 			}
 			v.aliases[alias] = key
+
+			v.mapLock.Unlock()
 		}
 	} else {
 		jww.WARN.Println("Creating circular reference alias", alias, key, v.realKey(key))
@@ -1431,7 +1447,9 @@ func (v *Viper) SetDefault(key string, value interface{}) {
 	deepestMap := deepSearch(v.defaults, path[0:len(path)-1])
 
 	// set innermost value
+	v.mapLock.Lock()
 	deepestMap[lastKey] = value
+	v.mapLock.Unlock()
 }
 
 // Set sets the value for the key in the override register.
@@ -1450,7 +1468,9 @@ func (v *Viper) Set(key string, value interface{}) {
 	deepestMap := deepSearch(v.override, path[0:len(path)-1])
 
 	// set innermost value
+	v.mapLock.Lock()
 	deepestMap[lastKey] = value
+	v.mapLock.Unlock()
 }
 
 // ReadInConfig will discover and load the configuration file from disk
@@ -1535,8 +1555,10 @@ func (v *Viper) MergeConfigMap(cfg map[string]interface{}) error {
 	if v.config == nil {
 		v.config = make(map[string]interface{})
 	}
+	v.mapLock.Lock()
 	insensitiviseMap(cfg)
 	mergeMaps(cfg, v.config, nil)
+	v.mapLock.Unlock()
 	return nil
 }
 
@@ -1623,6 +1645,9 @@ func unmarshalReader(in io.Reader, c map[string]interface{}) error {
 }
 
 func (v *Viper) unmarshalReader(in io.Reader, c map[string]interface{}) error {
+	v.mapLock.Lock()
+	defer v.mapLock.Unlock()
+
 	buf := new(bytes.Buffer)
 	buf.ReadFrom(in)
 
