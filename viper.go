@@ -209,6 +209,7 @@ type Viper struct {
 
 	parents        []string
 	config         map[string]any
+	configLock     sync.RWMutex
 	override       map[string]any
 	defaults       map[string]any
 	kvstore        map[string]any
@@ -1379,11 +1380,11 @@ func (v *Viper) find(lcaseKey string, flagDefault bool) any {
 	}
 
 	// Config file next
-	val = v.searchIndexableWithPathPrefixes(v.config, path)
+	val = v.searchIndexableWithPathPrefixes(v.configMap(), path)
 	if val != nil {
 		return val
 	}
-	if nested && v.isPathShadowedInDeepMap(path, v.config) != "" {
+	if nested && v.isPathShadowedInDeepMap(path, v.configMap()) != "" {
 		return nil
 	}
 
@@ -1587,7 +1588,7 @@ func (v *Viper) InConfig(key string) bool {
 	lcaseKey = v.realKey(lcaseKey)
 	path := strings.Split(lcaseKey, v.keyDelim)
 
-	return v.searchIndexableWithPathPrefixes(v.config, path) != nil
+	return v.searchIndexableWithPathPrefixes(v.configMap(), path) != nil
 }
 
 // SetDefault sets the default value for this key.
@@ -1655,7 +1656,7 @@ func (v *Viper) ReadInConfig() error {
 		return err
 	}
 
-	v.config = config
+	v.setConfigMap(config)
 	return nil
 }
 
@@ -1686,8 +1687,24 @@ func (v *Viper) MergeInConfig() error {
 func ReadConfig(in io.Reader) error { return v.ReadConfig(in) }
 
 func (v *Viper) ReadConfig(in io.Reader) error {
-	v.config = make(map[string]any)
-	return v.unmarshalReader(in, v.config)
+	config := make(map[string]any)
+	err := v.unmarshalReader(in, config)
+	v.setConfigMap(config)
+	return err
+}
+
+// configMap and setConfigMap guard the config field, so that reads are safe while a reload swaps in a new map.
+// The map itself must not be written after the swap.
+func (v *Viper) configMap() map[string]any {
+	v.configLock.RLock()
+	defer v.configLock.RUnlock()
+	return v.config
+}
+
+func (v *Viper) setConfigMap(config map[string]any) {
+	v.configLock.Lock()
+	defer v.configLock.Unlock()
+	v.config = config
 }
 
 // MergeConfig merges a new configuration with an existing config.
@@ -2064,7 +2081,7 @@ func (v *Viper) AllKeys() []string {
 	m = v.flattenAndMergeMap(m, v.override, "")
 	m = v.mergeFlatMap(m, castMapFlagToMapInterface(v.pflags))
 	m = v.mergeFlatMap(m, castMapStringSliceToMapInterface(v.env))
-	m = v.flattenAndMergeMap(m, v.config, "")
+	m = v.flattenAndMergeMap(m, v.configMap(), "")
 	m = v.flattenAndMergeMap(m, v.kvstore, "")
 	m = v.flattenAndMergeMap(m, v.defaults, "")
 
@@ -2247,6 +2264,6 @@ func (v *Viper) DebugTo(w io.Writer) {
 	fmt.Fprintf(w, "PFlags:\n%#v\n", v.pflags)
 	fmt.Fprintf(w, "Env:\n%#v\n", v.env)
 	fmt.Fprintf(w, "Key/Value Store:\n%#v\n", v.kvstore)
-	fmt.Fprintf(w, "Config:\n%#v\n", v.config)
+	fmt.Fprintf(w, "Config:\n%#v\n", v.configMap())
 	fmt.Fprintf(w, "Defaults:\n%#v\n", v.defaults)
 }
